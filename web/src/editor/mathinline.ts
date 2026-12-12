@@ -10,6 +10,28 @@ import { NodeSelection, Selection, TextSelection } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { renderTex } from "../math";
 
+/** Views whose formula has not come near the screen yet, by their element. */
+const waiting = new Map<Element, InlineMathView>();
+
+/**
+ * Formulas render when they first come near the screen, so a long document does not
+ * convert (and hold the SVG of) every formula up front, as diagrams do.
+ */
+const observer =
+  typeof IntersectionObserver === "undefined"
+    ? null
+    : new IntersectionObserver(
+        (entries) => {
+          for (const e of entries) if (e.isIntersecting) waiting.get(e.target)?.reveal();
+        },
+        { rootMargin: "800px 0px" },
+      );
+
+/** Render every inline formula now (export and print need them all). */
+export function revealAllInlineMath() {
+  for (const v of [...waiting.values()]) v.reveal();
+}
+
 export class InlineMathView implements NodeView {
   dom: HTMLElement;
   private before: HTMLElement;
@@ -18,6 +40,10 @@ export class InlineMathView implements NodeView {
   private source: HTMLElement;
   private preview: HTMLElement;
   private shown: string | null = null;
+  /** The rendered formula, copied into the preview only while it shows (memory). */
+  private rendered: Node | null = null;
+  /** Whether the formula came near the screen, so it renders. */
+  private near = observer === null;
 
   constructor(
     private node: PMNode,
@@ -47,6 +73,10 @@ export class InlineMathView implements NodeView {
     this.dom.addEventListener("mousedown", (e) => this.select(e));
     this.source.addEventListener("input", () => this.setTex(this.source.textContent ?? ""));
     this.source.addEventListener("keydown", (e) => this.keydown(e));
+    if (observer) {
+      waiting.set(this.dom, this);
+      observer.observe(this.dom);
+    }
     this.sync();
   }
 
@@ -56,7 +86,24 @@ export class InlineMathView implements NodeView {
     this.before.textContent = fence;
     this.after.textContent = fence;
     if (document.activeElement !== this.source) this.source.textContent = tex;
-    void this.render(tex);
+    if (this.near) void this.render(tex);
+  }
+
+  /** The formula came near the screen (or is needed): render it from now on. */
+  reveal() {
+    if (this.near) return;
+    this.near = true;
+    this.forget();
+    void this.render(this.node.attrs.tex);
+  }
+
+  private forget() {
+    waiting.delete(this.dom);
+    observer?.unobserve(this.dom);
+  }
+
+  destroy() {
+    this.forget();
   }
 
   private async render(tex: string) {
@@ -66,7 +113,15 @@ export class InlineMathView implements NodeView {
     this.shown = tex;
     this.container.querySelector("mjx-container")?.remove();
     this.container.append(node.cloneNode(true));
-    this.preview.replaceChildren(node.cloneNode(true));
+    this.rendered = node;
+    this.fillPreview();
+  }
+
+  /** The preview under the TeX shows only while the node is selected (`md-expand`). */
+  private fillPreview() {
+    const shown = this.dom.classList.contains("md-expand");
+    if (shown && this.rendered) this.preview.replaceChildren(this.rendered.cloneNode(true));
+    else if (!shown) this.preview.replaceChildren();
   }
 
   private setTex(tex: string) {
@@ -129,6 +184,8 @@ export class InlineMathView implements NodeView {
 
   selectNode() {
     this.dom.classList.add("md-expand");
+    this.reveal();
+    this.fillPreview();
     // Selected from the keyboard: into the TeX once ProseMirror has placed its selection.
     requestAnimationFrame(() => {
       if (this.dom.classList.contains("md-expand")) this.focusSource();
@@ -137,6 +194,7 @@ export class InlineMathView implements NodeView {
 
   deselectNode() {
     this.dom.classList.remove("md-expand");
+    this.fillPreview();
   }
 
   stopEvent(event: Event): boolean {

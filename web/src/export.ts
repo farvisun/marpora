@@ -8,6 +8,7 @@
 import type { EditorView } from "prosemirror-view";
 import { drawAllDiagrams } from "./editor/diagramview";
 import { mathBlocksIdle } from "./editor/mathblock";
+import { revealAllInlineMath } from "./editor/mathinline";
 import { frontMatterValue, rootedSrc } from "./editor/frontmatter";
 import { imageSource } from "./editor/nodeviews";
 import { mathIdle } from "./math";
@@ -35,6 +36,7 @@ const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 /** The standalone page for the document in `view`. */
 export async function exportHtml(view: EditorView, options: ExportOptions): Promise<string> {
   await drawAllDiagrams();
+  revealAllInlineMath();
   await mathBlocksIdle();
   await mathIdle();
 

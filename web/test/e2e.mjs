@@ -182,7 +182,10 @@ await inline.evaluate(async () => {
 });
 const inlineFormula = inline.locator(".md-inline-math-container > mjx-container");
 check("inline math renders", await inlineFormula.waitFor({ timeout: 10000 }).then(() => true, () => false));
+const inlinePreview = inline.locator(".md-inline-math-preview mjx-container");
+check("inline math preview is empty until selected", (await inlinePreview.count()) === 0);
 await inlineFormula.click();
+check("inline math preview shows while selected", await inlinePreview.waitFor({ timeout: 5000 }).then(() => true, () => false));
 await inline.keyboard.type("+x");
 await inline.keyboard.press("ArrowRight");
 await inline.keyboard.type(" and");
@@ -191,6 +194,16 @@ md = await inline.evaluate(async () => {
   return (await window.marpora.backend.documentText(1)).text;
 });
 check("inline math edits", md === "Euler: $e^{i\\pi}+1=0+x$ and done.\n", JSON.stringify(md));
+check("inline math preview empties once left", (await inlinePreview.count()) === 0);
+// Off-screen formulas render once they come near the screen.
+await inline.evaluate(async () => {
+  await window.marpora.backend.setText(1, `${"Filler paragraph.\n\n".repeat(300)}Far: $x^2$ end.\n`);
+  await window.marpora.sync.resync();
+});
+await inline.waitForTimeout(500);
+check("far inline math waits", (await inlineFormula.count()) === 0);
+await inline.locator(".md-inline-math").scrollIntoViewIfNeeded();
+check("far inline math renders near the screen", await inlineFormula.waitFor({ timeout: 10000 }).then(() => true, () => false));
 
 // A flow chart on a page where nothing else has loaded Raphaël.
 await inline.evaluate(async () => {

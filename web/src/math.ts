@@ -4,6 +4,8 @@
 // Conversions run one at a time: equation numbers come from MathJax's tag counter,
 // which each conversion resets to the number its block starts at.
 
+import { mark } from "./trace";
+
 interface Tags {
   counter: number;
   allLabels: Record<string, unknown>;
@@ -89,6 +91,14 @@ export function mathJaxSettled(): Promise<unknown> {
   return load().catch(() => {});
 }
 
+/**
+ * Whether `markdown` probably has formulas: display math, a `math` fence, or with
+ * `inline` on, `$…$`. False positives only load MathJax early.
+ */
+export function hasMath(markdown: string, inline: boolean): boolean {
+  return /\$\$|^\s*(`{3,}|~{3,})\s*math\b/m.test(markdown) || (inline && /\$[^\s$]/.test(markdown));
+}
+
 function load(): Promise<MathJaxObject> {
   loading ??= new Promise<MathJaxObject>((resolve, reject) => {
     const base = `${import.meta.env.BASE_URL}vendor`;
@@ -149,7 +159,10 @@ function load(): Promise<MathJaxObject> {
     script.onerror = () => reject(new Error("MathJax failed to load"));
     script.onload = () => {
       const mj = window.MathJax as MathJaxObject;
-      mj.startup.promise.then(() => resolve(prepare(mj)), reject);
+      mj.startup.promise.then(() => {
+        resolve(prepare(mj));
+        mark("mathjax");
+      }, reject);
     };
     document.head.append(script);
   });
