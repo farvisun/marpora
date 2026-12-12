@@ -1227,13 +1227,13 @@ pub fn cancel_quit(quitting: State<menu::Quitting>, restarting: State<crate::upd
         .store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Frontend errors, printed where `tauri dev` shows them.
 /// The page shows its document: show the window (windows.rs `build` keeps it hidden).
 #[tauri::command]
 pub fn window_ready(window: WebviewWindow) {
     crate::windows::reveal(&window);
 }
 
+/// Frontend errors, printed where `tauri dev` shows them.
 #[tauri::command]
 pub fn frontend_log(window: WebviewWindow, message: String) {
     eprintln!("[{}] {message}", window.label());
