@@ -23,6 +23,69 @@ NO_PROXY=localhost node test/bench.mjs
 
 The web benchmark takes several minutes, nearly all of it in the 5 MB case.
 
+## The app: launch, open and memory
+
+`web/test/appbench.mjs` launches the real release app (macOS) and reads the milestones it
+prints with `MARPORA_TRACE=1` (`src-tauri/src/trace.rs`, `web/src/trace.ts`): when the
+window is built, the page starts, the document arrives, is parsed and editable, the window
+shows, MathJax is up and the formulas on screen are rendered ("settled"). Then it reads the
+physical footprint (Activity Monitor's Memory) of the app and its WebKit processes.
+
+```sh
+pnpm --dir web tauri build --no-bundle     # target/release/marpora
+cd web && node test/appbench.mjs            # RUNS=7 by default; ONLY=math,small picks cases
+```
+
+It runs the app in the background (`MARPORA_BACKGROUND=1`, never in front) with a `HOME`
+of its own under `/tmp/marpora-appbench`, so your settings and recent files stay untouched;
+that settings file turns inline math on. Cases: an untitled window, the fixture once, the
+fixture at 20k lines, 1,000 formulas (200 sections of 3 inline and 2 display), 50 mermaid
+diagrams, a 30-slide Marp deck, and three files at once.
+
+Measured on 2026-12-12 on an Apple Silicon Mac, median of 7 launches, in ms after the
+process was spawned. Launch times vary by about ±40 ms from run to run.
+
+| Case | Editable, before → after | Settled, before → after | Memory (MB), before → after |
+|---|---|---|---|
+| Untitled | 383 → 384 | 393 → 392 | 97 → 91 |
+| Fixture once | 392 → 318 | 505 → 411 | 178 → 176 |
+| 20k lines | 1,083 → 699 | 4,549 → 1,757 | 576 → 506 |
+| 1,000 formulas | 474 → 382 | 5,254 → 1,170 | 538 → 390 |
+| 50 diagrams | 408 → 399 | 437 → 423 | 166 → 168 |
+| Marp deck | 421 → 400 | 600 → 485 | 185 → 180 |
+| Three windows | 652 → 503 | 6,160 → 2,014 | 1,248 → 1,022 |
+
+Where a launch goes: about 70 ms of Tauri start-up before `setup`, 10 ms of menus,
+about 115 ms creating the WKWebView, 120 ms loading the page, then 30–60 ms to an editable
+small document. Of a window's memory, about 44 MB is an empty page and about 40 MB more is
+WebKit's tiles once a screen of text is drawn, whatever the text.
+
+What changed:
+
+- **Inline formulas render when they come near the screen**, as diagrams do; export and
+  print render the rest first. Their preview under the TeX is filled only while a formula
+  is selected, not kept as a second copy.
+- **MathJax starts loading as soon as the theme is up** when the document has math,
+  instead of when the first formula asks for it. Earlier, it held up the theme's style
+  sheet.
+- **Direction decorations only where a block differs** from what it inherits. One
+  decoration per block made ProseMirror's `DecorationSet.create` (blocks × decorations)
+  take about 125 ms on 20k lines.
+- **The core splits documents with `marpora_md::block_spans`**, without building the
+  ProseMirror tree it threw away: open (block index) went from 9 to 5 ms at 20k lines and
+  157 to 96 ms at 5 MB.
+- **Windows open hidden and show with their document**, so there is no blank white
+  window first (1.5 s fallback if the page never reports ready).
+- **The settings and the document load while the parser compiles**, and the document
+  parses while the theme's style sheet loads.
+- **Moving the cursor no longer re-renders the slide preview** or rebuilds the outline;
+  only document changes do.
+
+Left as they are: hidden MathML for screen readers is about a quarter of each formula's
+DOM nodes and memory (`assistiveMml` in `web/src/math.ts`, as Typora has it). The big
+remaining costs are the DOM of very long documents (see below) and one WebKit process per
+window.
+
 ## Results
 
 Measured on 2026-10-29 on an Apple Silicon Mac. The web numbers are from headless
@@ -55,10 +118,10 @@ includes ProseMirror's update, style, layout and paint.
 
 | Target | Result |
 |---|---|
-| Cold start under 300 ms | The editor is ready 60 ms after the page loads. The app's cold start (process, window, WebView) is not measured here; time it by hand from launching `Marpora.app` to the first paint. |
+| Cold start under 300 ms | **Missed:** about 320–390 ms from spawning the process to an editable window (`appbench.mjs`, above), of which about 185 ms is Tauri and WKWebView start-up before the page loads. The editor itself is ready 60 ms after the page loads. |
 | Keystroke to paint p99 under 16 ms, 20k lines | **Missed:** p50 31 ms, p99 247 ms. In a Chromium profile the slowest keystrokes were the first formulas rendered after the jump into the document, which measure the page once. |
 | 5 MB opens in under 1 s | **Missed** in the editor (54 s). The Rust side takes 157 ms, so the time is in building and laying out about 700,000 DOM nodes. |
-| Idle memory under 120 MB | Not measured; check the app's processes (including its WebContent process) in Activity Monitor. |
+| Idle memory under 120 MB | **Met** for an untitled window: 91 MB with all its processes (app 30, WebContent 44, GPU 11, Networking 6). A small document with a screen of text: 176 MB. |
 
 ## What changed after the first run
 
