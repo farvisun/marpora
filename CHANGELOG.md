@@ -4,6 +4,8 @@ All notable changes to Marpora are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-12
+
 ### Changed
 
 - Documents with many formulas open faster and use less memory: inline formulas render as they come near the screen, and MathJax starts loading while the window opens. A 1,000-formula document is ready in about 1.2 s instead of 5 s.
@@ -64,7 +66,8 @@ All notable changes to Marpora are listed here. The format follows [Keep a Chang
 - AI: ask about the selection, chat about the document or the files in the folder, custom prompts from a prompts folder, and agent edits that ask before they are applied.
 - Updates from GitHub releases, installed from inside the app.
 
-[Unreleased]: https://github.com/farvisun/marpora/compare/v1.0.5...HEAD
+[Unreleased]: https://github.com/farvisun/marpora/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/farvisun/marpora/compare/v1.0.5...v1.1.0
 [1.0.5]: https://github.com/farvisun/marpora/compare/v1.0.4...v1.0.5
 [1.0.4]: https://github.com/farvisun/marpora/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/farvisun/marpora/compare/v1.0.2...v1.0.3
