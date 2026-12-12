@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import type { Node as PMNode } from "prosemirror-model";
+import type { Decoration } from "prosemirror-view";
 import { EditorState, TextSelection } from "prosemirror-state";
 import { describe, expect, it } from "vitest";
 import {
+  allDirections,
   detectDir,
   directionAt,
   directionKey,
@@ -27,13 +29,19 @@ function state(...blocks: PMNode[]) {
   return EditorState.create({ doc: n.doc.create(null, blocks), plugins: [directionPlugin] });
 }
 
-/** Each decorated node as `type:dir`, in document order. */
+/** Decorations as `type:dir`, in document order. */
+function describe_(s: EditorState, decos: readonly Decoration[]): string[] {
+  return [...decos].sort((a, b) => a.from - b.from || b.to - a.to).map((d) => `${s.doc.nodeAt(d.from)!.type.name}:${d.spec.shown}`);
+}
+
+/** Each block's direction as shown, inherited or not, as `type:dir`. */
 function dirs(s: EditorState): string[] {
-  return directionKey
-    .getState(s)!
-    .decos.find()
-    .sort((a, b) => a.from - b.from || b.to - a.to)
-    .map((d) => `${s.doc.nodeAt(d.from)!.type.name}:${d.spec.shown}`);
+  return describe_(s, allDirections(s));
+}
+
+/** The `dir` attributes set: only where a block differs from what it inherits. */
+function attrs(s: EditorState): string[] {
+  return describe_(s, directionKey.getState(s)!.decos.find());
 }
 
 /** The state after selecting position `pos` and running `cmd`. */
@@ -81,6 +89,18 @@ describe("direction decorations", () => {
     ]);
   });
 
+  it("set `dir` only where a block differs from what it inherits", () => {
+    const s = state(h("عنوان"), p("Hello"), ul("مورد اول", "second"), quote("نقل قول"));
+    expect(attrs(s)).toEqual(["heading:rtl", "bullet_list:rtl", "list_item:ltr", "blockquote:rtl"]);
+  });
+
+  it("set `dir` on left-to-right blocks under a right-to-left editor", () => {
+    let s = state(p("سلام"), p("Hello"));
+    s = s.apply(s.tr.setMeta(directionKey, { base: "rtl" }));
+    expect(attrs(s)).toEqual(["paragraph:ltr"]);
+    expect(dirs(s)).toEqual(["paragraph:rtl", "paragraph:ltr"]);
+  });
+
   it("let an empty block follow the one before it", () => {
     const s = state(p("سلام"), p(), p("Hi"), p());
     expect(dirs(s)).toEqual(["paragraph:rtl", "paragraph:rtl", "paragraph:ltr", "paragraph:ltr"]);
@@ -116,7 +136,9 @@ describe("direction decorations", () => {
     ];
     for (const edit of edits) {
       s = s.apply(edit(s));
-      expect(dirs(s)).toEqual(dirs(EditorState.create({ doc: s.doc, plugins: [directionPlugin] })));
+      const full = EditorState.create({ doc: s.doc, plugins: [directionPlugin] });
+      expect(dirs(s)).toEqual(dirs(full));
+      expect(attrs(s)).toEqual(attrs(full));
     }
   });
 

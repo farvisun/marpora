@@ -6,6 +6,10 @@
 // (list items, lists, quotes, footnotes) take the direction of their first text block, so
 // bullets and quote bars sit on the side the text starts; a table takes its header row's.
 //
+// A block's `dir` is only set where it differs from what it inherits (the editor's own
+// direction, or its container's): one decoration per block made building the set for
+// a long document slow (ProseMirror's build is blocks × decorations).
+//
 // The user can set a text block's direction by hand. Those choices follow the block
 // through edits and are remembered by the hash of the block's text (`remembered`), which
 // the window keeps in localStorage per file, so they come back when the file opens again.
@@ -65,13 +69,15 @@ const TABLE_PARTS = new Set(["table", "table_head", "table_body", "table_row"]);
 interface DirState {
   /** The `dir` attributes shown; each spec's `shown` holds its direction. */
   decos: DecorationSet;
+  /** The editor's own direction, which blocks inherit (a theme may set it). */
+  base: Dir;
   /** Text blocks set by hand, as node decorations whose spec's `dir` holds the direction. */
   overrides: DecorationSet;
   /** Directions set by hand, by text hash: from storage and from this session. */
   remembered: Map<string, Dir>;
 }
 
-type Meta = { set: Dir | null; ranges: [number, number][] } | { load: Record<string, Dir> };
+type Meta = { set: Dir | null; ranges: [number, number][] } | { load: Record<string, Dir> } | { base: Dir };
 
 export const directionKey = new PluginKey<DirState>("marpora-direction");
 
@@ -86,13 +92,29 @@ function overrideAt(overrides: DecorationSet, pos: number, node: PMNode): Dir | 
   return (overridesAt(overrides, pos, node)[0]?.spec.dir as Dir | undefined) ?? null;
 }
 
-/** The decorations of the top-level blocks between `from` and `to`. */
-function builder(overrides: DecorationSet): Build {
+/** Where a block sits: the direction of its container, if it has one, and the next one out. */
+interface Scope {
+  dir: Dir | null;
+  parent: Scope | null;
+}
+
+/** The direction a block in `scope` inherits. */
+function inherited(scope: Scope | null, base: Dir): Dir {
+  for (; scope; scope = scope.parent) if (scope.dir) return scope.dir;
+  return base;
+}
+
+/**
+ * The decorations of the top-level blocks between `from` and `to`: only those that
+ * differ from what the block inherits from `base` and its containers, or with `all`,
+ * every block's direction (to read the one a block shows).
+ */
+function builder(overrides: DecorationSet, base: Dir, all = false): Build {
   return (doc, from, to) => {
-    const decos: Decoration[] = [];
+    let found: { pos: number; node: PMNode; dir: Dir; scope: Scope }[] = [];
 
     /** Decorate `node` at `pos`, after a block shown `before`; returns its direction. */
-    const visit = (node: PMNode, pos: number, before: Dir | null): Dir | null => {
+    const visit = (node: PMNode, pos: number, before: Dir | null, scope: Scope): Dir | null => {
       const name = node.type.name;
       let dir: Dir | null = null;
       if (TEXT.has(name)) {
@@ -101,9 +123,10 @@ function builder(overrides: DecorationSet): Build {
         let prev = before;
         let first: Dir | null = null;
         let offset = pos + 1;
+        const inner: Scope = { dir: null, parent: scope };
         for (let i = 0; i < node.childCount; i++) {
           const child = node.child(i);
-          const d = visit(child, offset, prev);
+          const d = visit(child, offset, prev, inner);
           offset += child.nodeSize;
           if (d) prev = d;
           if (i === 0) first = d;
@@ -111,12 +134,14 @@ function builder(overrides: DecorationSet): Build {
         if (name === "table") dir = detectDir(node.firstChild?.textContent ?? "");
         else if (TABLE_PARTS.has(name)) return null;
         else dir = first;
+        inner.dir = dir;
       } else {
         return null;
       }
-      if (dir) decos.push(Decoration.node(pos, pos + node.nodeSize, { dir }, { shown: dir }));
+      if (dir) found.push({ pos, node, dir, scope });
       return dir;
     };
+    const top: Scope = { dir: null, parent: null };
 
     // The direction of the blocks before `from`, for an empty first block to follow.
     let before: Dir | null = null;
@@ -130,18 +155,20 @@ function builder(overrides: DecorationSet): Build {
     for (let i = index - 1; i >= 0 && before === null; i--) {
       const node = doc.child(i);
       if (!TEXT.has(node.type.name) && !CONTAINERS.has(node.type.name)) break;
-      before = visit(node, starts[i], null);
+      before = visit(node, starts[i], null, top);
     }
-    decos.length = 0;
+    found = [];
 
     doc.nodesBetween(from, to, (node, at) => {
       if (at < from) return true;
-      const d = visit(node, at, before);
+      const d = visit(node, at, before, top);
       // A block without a direction (code, a rule) ends what an empty block follows.
       before = d;
       return false;
     });
-    return decos;
+    return found
+      .filter((f) => all || f.dir !== inherited(f.scope, base))
+      .map((f) => Decoration.node(f.pos, f.pos + f.node.nodeSize, { dir: f.dir }, { shown: f.dir }));
   };
 }
 
@@ -218,10 +245,14 @@ function apply(tr: Transaction, value: DirState): DirState {
   let overrides = tr.docChanged ? value.overrides.map(tr.mapping, doc) : value.overrides;
   let ranges: [number, number][] = tr.docChanged ? changedRanges(tr) : [];
 
+  const { base } = value;
+  if (meta && "base" in meta) {
+    return { ...value, decos: buildAll(doc, builder(overrides, meta.base)), overrides, base: meta.base };
+  }
   if (meta && "load" in meta) {
     for (const [hash, dir] of Object.entries(meta.load)) remembered.set(hash, dir);
     overrides = syncOverrides(doc, overrides, remembered, [[0, doc.content.size]], true);
-    return { decos: buildAll(doc, builder(overrides)), overrides, remembered };
+    return { decos: buildAll(doc, builder(overrides, base)), overrides, base, remembered };
   }
   if (meta) {
     for (const [pos, node] of textBlocks(doc, meta.ranges)) {
@@ -237,8 +268,8 @@ function apply(tr: Transaction, value: DirState): DirState {
     ranges = ranges.concat(meta.ranges);
   }
   overrides = syncOverrides(doc, overrides, remembered, ranges, remote);
-  const decos = rebuild(value.decos, tr, withNext(doc, ranges), builder(overrides));
-  return { decos, overrides, remembered };
+  const decos = rebuild(value.decos, tr, withNext(doc, ranges), builder(overrides, base));
+  return { decos, overrides, base, remembered };
 }
 
 export const directionPlugin = new Plugin<DirState>({
@@ -246,7 +277,8 @@ export const directionPlugin = new Plugin<DirState>({
   state: {
     init: (_, state) => {
       const overrides = DecorationSet.empty;
-      return { decos: buildAll(state.doc, builder(overrides)), overrides, remembered: new Map() };
+      const base: Dir = "ltr";
+      return { decos: buildAll(state.doc, builder(overrides, base)), overrides, base, remembered: new Map() };
     },
     apply,
   },
@@ -255,8 +287,22 @@ export const directionPlugin = new Plugin<DirState>({
   },
 });
 
+/** Every block's direction as shown, inherited ones included, as node decorations. */
+export function allDirections(state: EditorState): Decoration[] {
+  const value = directionKey.getState(state);
+  return value ? builder(value.overrides, value.base, true)(state.doc, 0, state.doc.content.size) : [];
+}
+
+/** The editor's own direction (the theme's), which blocks without a `dir` inherit. */
+export function setBaseDirection(view: EditorView, base: Dir) {
+  if (directionKey.getState(view.state)?.base === base) return;
+  view.dispatch(view.state.tr.setMeta(directionKey, { base } satisfies Meta).setMeta("addToHistory", false));
+}
+
 /** Remembered directions (from storage) to apply to the document's blocks. */
 export function loadDirections(view: EditorView, saved: Record<string, Dir>) {
+  // Nothing stored (most files): the decorations stand as built.
+  if (!Object.keys(saved).length && !directionKey.getState(view.state)?.remembered.size) return;
   view.dispatch(view.state.tr.setMeta(directionKey, { load: saved } satisfies Meta).setMeta("addToHistory", false));
 }
 
@@ -281,7 +327,12 @@ export function directionAt(state: EditorState, pos = state.selection.from): { d
     const start = $pos.before(d);
     const end = start + node.nodeSize;
     const manual = value ? overrideAt(value.overrides, start, node) : null;
-    const shown = value?.decos.find(start, end, (spec) => spec.shown !== undefined).find((x) => x.from === start && x.to === end);
+    // Blocks that show what they inherit have no decoration: build this one's again.
+    const shown = value
+      ? builder(value.overrides, value.base, true)(state.doc, $pos.before(1), $pos.after(1)).find(
+          (x) => x.from === start && x.to === end,
+        )
+      : undefined;
     return { dir: manual ?? (shown?.spec.shown as Dir | undefined) ?? null, manual: manual !== null };
   }
   return { dir: null, manual: false };
