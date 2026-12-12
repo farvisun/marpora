@@ -24,6 +24,7 @@ mod save;
 mod search;
 mod settings;
 mod themes;
+mod trace;
 mod updater;
 mod watch;
 mod windows;
@@ -66,10 +67,11 @@ impl LaunchFiles {
 }
 
 pub fn run() {
+    trace::mark("app", "start");
     let builder = tauri::Builder::default();
-    // Debug builds: `MARPORA_BACKGROUND` starts the app without taking the front (see
-    // the activation policy in setup and windows.rs).
-    #[cfg(all(debug_assertions, target_os = "macos"))]
+    // `MARPORA_BACKGROUND` starts the app without taking the front (see the activation
+    // policy in setup and windows.rs), for checks and benchmarks while the user works.
+    #[cfg(target_os = "macos")]
     let builder =
         builder.activate_ignoring_other_apps(std::env::var_os("MARPORA_BACKGROUND").is_none());
     #[cfg(target_os = "macos")]
@@ -159,6 +161,7 @@ pub fn run() {
             commands::open_drafts_folder,
             commands::open_theme_folder,
             commands::frontend_log,
+            commands::window_ready,
             commands::get_settings,
             commands::list_themes,
             commands::load_theme,
@@ -178,21 +181,26 @@ pub fn run() {
             commands::export_image,
             commands::export_pandoc,
             commands::print_page_html,
+            trace::trace_mark,
         ])
         .setup(|app| {
+            trace::mark("app", "setup-start");
             // The menu lists themes and checks the current one, so settings come first.
             app.manage(settings::Store::load(app.handle()));
             app.manage(commands::ExportGrants::default());
             app.manage(library::Recent::load(app.handle()));
             app.manage(save::Autosave::start(app.handle()));
+            trace::mark("app", "setup-state");
             agent::serve(app.handle());
+            trace::mark("app", "setup-agent");
             if let Some(dir) = save::drafts_dir(app.handle()) {
                 std::thread::spawn(move || save::prune_drafts(&dir));
             }
             app.set_menu(menu::build(app.handle())?)?;
-            // Debug builds: `MARPORA_BACKGROUND` keeps the app from ever coming to the
-            // front, so checks of the real app leave the user's typing alone.
-            #[cfg(all(debug_assertions, target_os = "macos"))]
+            trace::mark("app", "setup-menu");
+            // `MARPORA_BACKGROUND` keeps the app from ever coming to the front, so checks
+            // of the real app leave the user's typing alone.
+            #[cfg(target_os = "macos")]
             if std::env::var_os("MARPORA_BACKGROUND").is_some() {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             }
@@ -211,10 +219,12 @@ pub fn run() {
                 }
             }
 
+            trace::mark("app", "setup-native-menu");
             let paths = std::env::args().skip(1).filter(|a| !a.starts_with('-'));
             for p in paths.map(PathBuf::from) {
                 open_path(app.handle(), p)?;
             }
+            trace::mark("app", "setup");
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -230,6 +240,7 @@ pub fn run() {
             }
         }
         RunEvent::Ready => {
+            trace::mark("app", "ready");
             #[cfg(target_os = "macos")]
             for path in app.state::<LaunchFiles>().finish() {
                 let _ = open_path(app, path);
@@ -239,9 +250,11 @@ pub fn run() {
                 let _ = windows::open(app, None);
             }
             // Release builds look for an update once a launch, and say so only when
-            // there is one.
+            // there is one. Not while tracing: benchmarks launch it many times.
             #[cfg(not(debug_assertions))]
-            updater::check(app, true);
+            if !trace::enabled() {
+                updater::check(app, true);
+            }
             // Debug builds: open Preferences too (parity captures; menus can't be scripted).
             #[cfg(debug_assertions)]
             if std::env::var_os("MARPORA_OPEN_PREFS").is_some() {

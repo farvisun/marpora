@@ -63,6 +63,7 @@ fn path_string(p: &Path) -> String {
 
 #[tauri::command]
 pub fn initial_document(window: WebviewWindow, docs: State<Docs>) -> CmdResult<OpenedDoc> {
+    crate::trace::mark(window.label(), "initial-document");
     // A new page starts editable.
     let app = window.app_handle();
     #[cfg(target_os = "macos")]
@@ -1227,6 +1228,12 @@ pub fn cancel_quit(quitting: State<menu::Quitting>, restarting: State<crate::upd
 }
 
 /// Frontend errors, printed where `tauri dev` shows them.
+/// The page shows its document: show the window (windows.rs `build` keeps it hidden).
+#[tauri::command]
+pub fn window_ready(window: WebviewWindow) {
+    crate::windows::reveal(&window);
+}
+
 #[tauri::command]
 pub fn frontend_log(window: WebviewWindow, message: String) {
     eprintln!("[{}] {message}", window.label());

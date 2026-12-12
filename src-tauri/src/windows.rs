@@ -105,10 +105,22 @@ pub fn open_preferences(app: &AppHandle, panel: Option<&str>) -> tauri::Result<(
     builder.build()?.set_focus()
 }
 
-/// Debug builds: `MARPORA_BACKGROUND` opens windows without focus and keeps the app
-/// from the front (lib.rs), for checks of the real app while the user works.
+/// Show a document window that `build` kept hidden, focused (once; later calls do nothing).
+pub fn reveal(window: &WebviewWindow) {
+    if window.is_visible().unwrap_or(true) {
+        return;
+    }
+    let _ = window.show();
+    crate::trace::mark(window.label(), "shown");
+    if !background() {
+        let _ = window.set_focus();
+    }
+}
+
+/// `MARPORA_BACKGROUND` opens windows without focus and keeps the app from the front
+/// (lib.rs), for checks and benchmarks of the real app while the user works.
 fn background() -> bool {
-    cfg!(debug_assertions) && std::env::var_os("MARPORA_BACKGROUND").is_some()
+    std::env::var_os("MARPORA_BACKGROUND").is_some()
 }
 
 fn build(app: &AppHandle, label: &str, title: String) -> tauri::Result<WebviewWindow> {
@@ -117,6 +129,8 @@ fn build(app: &AppHandle, label: &str, title: String) -> tauri::Result<WebviewWi
         .title(title)
         .inner_size(width, height)
         .min_inner_size(420.0, 300.0)
+        // Shown once the page shows the document (`reveal`), not blank before.
+        .visible(false)
         .focused(!background());
     #[cfg(target_os = "macos")]
     let builder = builder.tabbing_identifier("marpora-documents");
@@ -132,14 +146,24 @@ fn build(app: &AppHandle, label: &str, title: String) -> tauri::Result<WebviewWi
         Some((x, y)) => builder.position(x, y),
         None => builder,
     };
+    let builder = match crate::trace::init_script() {
+        Some(js) => builder.initialization_script(js),
+        None => builder,
+    };
+    crate::trace::mark(label, "window-build");
     let window = builder.build()?;
+    crate::trace::mark(label, "window-built");
     #[cfg(debug_assertions)]
     if std::env::var_os("MARPORA_DEVTOOLS").is_some() {
         window.open_devtools();
     }
-    if !background() {
-        window.set_focus()?;
-    }
+    // A page that never says it is ready (it failed to start) still shows, with its error.
+    let late = window.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let w = late.clone();
+        let _ = late.run_on_main_thread(move || reveal(&w));
+    });
     #[cfg(target_os = "macos")]
     {
         tab_button::install(app);
@@ -228,6 +252,7 @@ pub fn replace(app: &AppHandle, window: &WebviewWindow, path: PathBuf) -> tauri:
 
 /// Read `path` (or start an untitled document) as the document of window `label`.
 fn load(app: &AppHandle, label: &str, path: Option<PathBuf>, folder: Option<PathBuf>) {
+    crate::trace::mark(label, "load");
     let text = match &path {
         Some(p) => std::fs::read_to_string(p).unwrap_or_default(),
         None => String::new(),
@@ -246,6 +271,7 @@ fn load(app: &AppHandle, label: &str, path: Option<PathBuf>, folder: Option<Path
         },
     );
     app.state::<Watcher>().update(app);
+    crate::trace::mark(label, "loaded");
 }
 
 /// Default window size; `MARPORA_WINDOW_SIZE=WxH` overrides it (parity captures).
