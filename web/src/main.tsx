@@ -1,4 +1,5 @@
 import "./styles/base.css";
+import { mark, markWhen } from "./trace";
 
 import type { EditorView } from "prosemirror-view";
 import { TextSelection } from "prosemirror-state";
@@ -8,7 +9,7 @@ import { basename, dirname } from "./chrome/library";
 import { countDoc, librarySortOf, outlineOf, setUi, ui } from "./chrome/store";
 import { dropFiles, imageExtension, insertImages } from "./editor/clipboard";
 import { insertTable } from "./editor/commands";
-import { directionStore, loadDirections, storeDirections, storedDirections } from "./editor/direction";
+import { directionStore, loadDirections, setBaseDirection, storeDirections, storedDirections } from "./editor/direction";
 import { createEditor, redraw, runCommand } from "./editor/editor";
 import { setWhitespace } from "./editor/whitespace";
 import { trackContextMenu } from "./editor/contextmenu";
@@ -32,7 +33,7 @@ import { mirrorTheme, preferRtlFont, setRtlFont } from "./chrome/rtlstyle";
 import { applyTheme, themeCss } from "./chrome/theme";
 import { exportHtml, relative } from "./export";
 import { refreshDiagrams } from "./editor/diagramview";
-import { clearMathCache, setMathOptions } from "./math";
+import { clearMathCache, hasMath, mathIdle, mathJaxSettled, setMathOptions } from "./math";
 import { initMarkdown, parseMarkdown, setFlavor } from "./md";
 
 async function main() {
@@ -40,8 +41,13 @@ async function main() {
   document.body.classList.add("typora-node", "native-window", "html-for-mac", "no-collapse-outline", "allow-file-tree-scroll", "no-animation");
   setTimeout(() => document.body.classList.remove("no-animation"), 500);
 
-  const [backend] = await Promise.all([connect(), initMarkdown()]);
+  // The parser compiles while the settings and the document arrive.
+  const parserReady = initMarkdown();
+  // Awaited below; failures surface there, not as unhandled rejections first.
+  parserReady.catch(() => {});
+  const backend = await connect();
   const [initialSettings, opened] = await Promise.all([backend.settings(), backend.initialDocument()]);
+  mark("document");
   let settings = initialSettings;
   setFlavor(settings.flavor);
   setMathOptions({ autoNumber: settings.autoNumberMath });
@@ -51,10 +57,15 @@ async function main() {
   const showTheme = async (id: string) => {
     setUi("theme", await applyTheme(backend, id));
     preferRtlFont();
-    if (write) mirrorTheme(write);
+    if (write) {
+      mirrorTheme(write);
+      setBaseDirection(view, baseDirection(write));
+    }
     refreshDiagrams();
   };
-  await showTheme(settings.theme);
+  // The document parses while the theme's style sheet loads.
+  const themeShown = showTheme(settings.theme).then(() => mark("theme"));
+  themeShown.catch(() => {});
   setUi("librarySort", librarySortOf(settings));
   setUi("fileSearch", "options", fileSearchOptionsOf(settings));
   // Typora's classes: `hide-footer` takes the status bar away and lets the page fill its room.
@@ -74,7 +85,14 @@ async function main() {
     if (view) showWhitespace(s);
     if (s.theme !== ui.theme) void showTheme(s.theme);
   });
+  await parserReady;
+  mark("wasm");
   const { doc } = parseMarkdown(opened.text);
+  mark("parsed");
+  await themeShown;
+  // MathJax takes a while to load and start: begin while the editor is built (not
+  // sooner: its download held up the theme's style sheet).
+  if (hasMath(opened.text, settings.flavor.inlineMath)) void mathJaxSettled();
   setUi("path", opened.path);
   backend.onPathChanged((path) => {
     setUi("path", path);
@@ -97,13 +115,20 @@ async function main() {
   };
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /** The document the outline, deck flag and `docSeq` were last updated for. */
+  let refreshedDoc: typeof doc | null = null;
   const refresh = () => {
     refreshTimer = null;
-    setUi("outline", outlineOf(view.state.doc));
+    const current = view.state.doc;
     const { from, to, empty } = view.state.selection;
-    const selected = empty ? "" : view.state.doc.textBetween(from, to, "\n", " ");
-    setUi("counts", countDoc(view.state.doc, selected));
-    setUi("deck", isDeck(view.state.doc));
+    const selected = empty ? "" : current.textBetween(from, to, "\n", " ");
+    setUi("counts", countDoc(current, selected));
+    // A moved cursor changes only the counts: the outline and the slides (a full
+    // render of the deck) wait for the document to change.
+    if (current === refreshedDoc) return;
+    refreshedDoc = current;
+    setUi("outline", outlineOf(current));
+    setUi("deck", isDeck(current));
     setUi("docSeq", (n) => n + 1);
   };
 
@@ -163,6 +188,7 @@ async function main() {
     showWhitespace(settings);
     write = view.dom;
     mirrorTheme(write);
+    setBaseDirection(view, baseDirection(write));
     loadDirections(view, storedDirections(ui.path));
   };
 
@@ -271,6 +297,15 @@ async function main() {
     setUi("slidePreview", true);
   }
   view.focus();
+  mark("editable");
+  showWindow();
+  markWhen("settled", async () => {
+    await mathIdle();
+    while (document.querySelector(".math-jax-preprocess")) {
+      await new Promise((done) => setTimeout(done, 20));
+      await mathIdle();
+    }
+  });
   try {
     const pending = JSON.parse(sessionStorage.getItem(GOTO_KEY) ?? "null");
     sessionStorage.removeItem(GOTO_KEY);
@@ -697,6 +732,16 @@ async function main() {
   Object.assign(window, { marpora: { view, sync, source, backend, handleMenu } });
 }
 
+/** The app opens document windows hidden until they show their document. */
+function showWindow() {
+  if (inTauri) void import("@tauri-apps/api/core").then(({ invoke }) => invoke("window_ready")).catch(report);
+}
+
+/** The editor's own direction, from the theme. */
+function baseDirection(write: HTMLElement): "ltr" | "rtl" {
+  return getComputedStyle(write).direction === "rtl" ? "rtl" : "ltr";
+}
+
 /** A yes/no question; the native dialog in the app, `confirm` in a browser. */
 async function confirmDialog(text: string, okLabel: string): Promise<boolean> {
   if (!inTauri) return window.confirm(text);
@@ -725,4 +770,5 @@ main().catch((e: unknown) => {
   pre.className = "startup-error";
   pre.textContent = `Marpora failed to start:\n${e instanceof Error ? (e.stack ?? e.message) : String(e)}`;
   document.body.append(pre);
+  showWindow();
 });
