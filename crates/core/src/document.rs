@@ -235,11 +235,14 @@ fn self_contained(md: &str) -> bool {
 
 /// Block spans do not depend on the flavor: it only changes inline syntax.
 fn split(src: &str) -> (String, Vec<Block>) {
-    split_parsed(src, &marpora_md::parse(src, &Flavor::default()))
+    split_spans(src, &marpora_md::block_spans(src, &Flavor::default()))
 }
 
 fn split_parsed(src: &str, parsed: &marpora_md::Parsed) -> (String, Vec<Block>) {
-    let spans = &parsed.blocks;
+    split_spans(src, &parsed.blocks)
+}
+
+fn split_spans(src: &str, spans: &[std::ops::Range<usize>]) -> (String, Vec<Block>) {
     let lead = spans.first().map_or(src, |s| &src[..s.start]).to_owned();
     let blocks = spans
         .iter()

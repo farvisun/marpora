@@ -11,5 +11,5 @@ mod serialize;
 mod wasm;
 
 pub use options::{Flavor, options};
-pub use parse::{Parsed, parse};
+pub use parse::{Parsed, block_spans, parse};
 pub use serialize::{BLOCK_SEP, serialize_block, serialize_doc};

@@ -56,6 +56,34 @@ pub fn parse(src: &str, flavor: &Flavor) -> Parsed {
     }
 }
 
+/// The spans `parse` gives its top-level blocks, without building the blocks' nodes
+/// (the core splits documents into blocks with it).
+pub fn block_spans(src: &str, flavor: &Flavor) -> Vec<Range<usize>> {
+    let arena = Arena::new();
+    let root = parse_document(&arena, src, &options(flavor));
+    let cx = Cx {
+        src,
+        lines: LineIndex::new(src),
+        flavor: *flavor,
+    };
+    let mut blocks = Vec::new();
+    let mut cursor = 0;
+    for child in root.children() {
+        let Some(span) = cx.block_span(child.data().sourcepos, cursor) else {
+            continue;
+        };
+        blocks.extend(cx.raw_gap(cursor..span.start));
+        cursor = span.end;
+        blocks.push(span);
+    }
+    blocks.extend(cx.raw_gap(cursor..src.len()));
+    if blocks.is_empty() {
+        let at = src.len().min(leading_ws_len(src));
+        blocks.push(at..at);
+    }
+    blocks
+}
+
 fn leading_ws_len(s: &str) -> usize {
     s.len() - s.trim_start().len()
 }
@@ -126,9 +154,17 @@ impl<'s> Cx<'s> {
         content: &mut Vec<Node>,
         blocks: &mut Vec<Range<usize>>,
     ) {
+        if let Some(span) = self.raw_gap(gap) {
+            content.push(raw_block(&self.src[span.clone()]));
+            blocks.push(span);
+        }
+    }
+
+    /// The span of the source between blocks that needs a raw block, if it is not blank.
+    fn raw_gap(&self, gap: Range<usize>) -> Option<Range<usize>> {
         let text = &self.src[gap.clone()];
         if text.trim().is_empty() {
-            return;
+            return None;
         }
         let start = gap.start + leading_ws_len(text);
         // Back up to the start of the line so indentation is preserved.
@@ -137,8 +173,7 @@ impl<'s> Cx<'s> {
             .map_or(0, |i| i + 1)
             .max(gap.start);
         let end = gap.start + text.trim_end().len();
-        content.push(raw_block(&self.src[start..end]));
-        blocks.push(start..end);
+        Some(start..end)
     }
 
     fn slice(&self, sp: Sourcepos) -> &'s str {

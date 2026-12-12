@@ -11,6 +11,13 @@ const FIXTURES: &[&str] = &[include_str!("../../../fixtures/docs/features.md")];
 fn assert_spans(src: &str) {
     let parsed = parse(src);
     assert_eq!(parsed.doc.content.len(), parsed.blocks.len());
+    // The core splits documents with `block_spans`: the same spans, for either flavor.
+    assert_eq!(marpora_md::block_spans(src, &Flavor::all()), parsed.blocks, "{src:?}");
+    assert_eq!(
+        marpora_md::block_spans(src, &Flavor::default()),
+        marpora_md::parse(src, &Flavor::default()).blocks,
+        "{src:?}"
+    );
     let mut cursor = 0;
     for span in &parsed.blocks {
         assert!(span.start >= cursor, "overlapping span {span:?} in {src:?}");
